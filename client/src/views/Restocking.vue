@@ -13,7 +13,7 @@
       <div class="card budget-card">
         <div class="budget-row">
           <label class="budget-label" for="budget-slider">{{ t('restocking.budgetLabel') }}</label>
-          <div class="budget-value">{{ currencySymbol }}{{ budget.toLocaleString() }}</div>
+          <div class="budget-value">{{ formatCurrency(budget, currentCurrency) }}</div>
         </div>
         <input
           id="budget-slider"
@@ -25,8 +25,8 @@
           :step="step"
         />
         <div class="budget-scale">
-          <span>{{ currencySymbol }}0</span>
-          <span>{{ currencySymbol }}{{ maxBudget.toLocaleString() }}</span>
+          <span>{{ formatCurrency(0, currentCurrency) }}</span>
+          <span>{{ formatCurrency(maxBudget, currentCurrency) }}</span>
         </div>
       </div>
 
@@ -37,11 +37,11 @@
         </div>
         <div class="stat-card success">
           <div class="stat-label">{{ t('restocking.allocated') }}</div>
-          <div class="stat-value">{{ currencySymbol }}{{ allocated.toLocaleString() }}</div>
+          <div class="stat-value">{{ formatCurrency(allocated, currentCurrency) }}</div>
         </div>
         <div :class="['stat-card', remaining < 0 ? 'danger' : 'warning']">
           <div class="stat-label">{{ t('restocking.remaining') }}</div>
-          <div class="stat-value">{{ currencySymbol }}{{ remaining.toLocaleString() }}</div>
+          <div class="stat-value">{{ formatCurrency(remaining, currentCurrency) }}</div>
         </div>
       </div>
 
@@ -89,8 +89,8 @@
                 <td>{{ row.current_demand }}</td>
                 <td>{{ row.forecasted_demand }}</td>
                 <td><strong>{{ row.qty }}</strong></td>
-                <td>{{ currencySymbol }}{{ row.unit_cost.toLocaleString() }}</td>
-                <td><strong>{{ currencySymbol }}{{ row.lineCost.toLocaleString() }}</strong></td>
+                <td>{{ formatCurrency(row.unit_cost, currentCurrency) }}</td>
+                <td><strong>{{ formatCurrency(row.lineCost, currentCurrency) }}</strong></td>
                 <td>{{ row.lead_time_days }} {{ t('restocking.days') }}</td>
               </tr>
             </tbody>
@@ -105,6 +105,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { api } from '../api'
 import { useI18n } from '../composables/useI18n'
+import { formatCurrency } from '../utils/currency'
 
 const TREND_PRIORITY = { increasing: 0, stable: 1, decreasing: 2 }
 const MS_PER_DAY = 86400000
@@ -113,10 +114,6 @@ export default {
   name: 'Restocking',
   setup() {
     const { t, currentCurrency } = useI18n()
-
-    const currencySymbol = computed(() => {
-      return currentCurrency.value === 'JPY' ? '¥' : '$'
-    })
 
     const loading = ref(true)
     const error = ref(null)
@@ -227,7 +224,8 @@ export default {
 
     return {
       t,
-      currencySymbol,
+      currentCurrency,
+      formatCurrency,
       loading,
       error,
       successMessage,

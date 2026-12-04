@@ -50,7 +50,10 @@
                 <td class="col-items">{{ t('orders.itemsCount', { count: order.items.length }) }}</td>
                 <td class="col-date">{{ formatDate(order.order_date) }}</td>
                 <td class="col-date">{{ formatDate(order.expected_delivery) }}</td>
-                <td class="col-status">{{ getLeadTimeDays(order) }} {{ t('restocking.days') }}</td>
+                <td class="col-status">
+                  <span v-if="getLeadTimeDays(order) !== null">{{ getLeadTimeDays(order) }} {{ t('restocking.days') }}</span>
+                  <span v-else>—</span>
+                </td>
                 <td class="col-value"><strong>{{ currencySymbol }}{{ order.total_value.toLocaleString() }}</strong></td>
                 <td class="col-status">
                   <span :class="['badge', getOrderStatusClass(order.status)]">
@@ -65,7 +68,7 @@
 
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">{{ t('orders.allOrders') }} ({{ orders.length }})</h3>
+          <h3 class="card-title">{{ t('orders.allOrders') }} ({{ otherOrders.length }})</h3>
         </div>
         <div class="table-container">
           <table class="orders-table">
@@ -81,7 +84,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="order in orders" :key="order.id">
+              <tr v-for="order in otherOrders" :key="order.id">
                 <td class="col-order-number"><strong>{{ order.order_number }}</strong></td>
                 <td class="col-customer">{{ translateCustomerName(order.customer) }}</td>
                 <td class="col-items">
@@ -170,10 +173,16 @@ export default {
     }
 
     const submittedOrders = computed(() => orders.value.filter(o => o.status === 'Submitted'))
+    // Submitted orders are shown in their own card, so exclude them from the "All Orders" table
+    const otherOrders = computed(() => orders.value.filter(o => o.status !== 'Submitted'))
 
     // Lead time = whole days between placing the order and its expected delivery (86400000 ms/day)
     const getLeadTimeDays = (order) => {
-      return Math.round((new Date(order.expected_delivery) - new Date(order.order_date)) / 86400000)
+      const orderDate = new Date(order.order_date)
+      const expected = new Date(order.expected_delivery)
+      // Dates may be missing/malformed on submitted restock orders; return null instead of NaN
+      if (isNaN(orderDate.getTime()) || isNaN(expected.getTime())) return null
+      return Math.round((expected - orderDate) / 86400000)
     }
 
     const getOrderStatusClass = (status) => {
@@ -205,6 +214,7 @@ export default {
       error,
       orders,
       submittedOrders,
+      otherOrders,
       getLeadTimeDays,
       getOrdersByStatus,
       getOrderStatusClass,
