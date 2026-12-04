@@ -139,6 +139,8 @@ export default {
     budgetLabel: 'Available Budget',
     recommendedTitle: 'Recommended Restock',
     recommendedCount: '{count} items recommended',
+    selectedTitle: 'Selected Items',
+    selectedCount: '{count} items selected',
     allocated: 'Allocated',
     remaining: 'Remaining',
     placeOrder: 'Place Order',

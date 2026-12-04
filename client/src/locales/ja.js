@@ -139,6 +139,8 @@ export default {
     budgetLabel: '利用可能予算',
     recommendedTitle: '推奨補充',
     recommendedCount: '{count}件の推奨品目',
+    selectedTitle: '選択品目',
+    selectedCount: '{count}件選択',
     allocated: '割当済み',
     remaining: '残り',
     placeOrder: '注文する',

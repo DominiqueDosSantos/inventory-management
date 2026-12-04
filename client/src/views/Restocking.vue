@@ -32,8 +32,8 @@
 
       <div class="stats-grid">
         <div class="stat-card info">
-          <div class="stat-label">{{ t('restocking.recommendedTitle') }}</div>
-          <div class="stat-value">{{ t('restocking.recommendedCount', { count: checkedRows.length }) }}</div>
+          <div class="stat-label">{{ t('restocking.selectedTitle') }}</div>
+          <div class="stat-value">{{ t('restocking.selectedCount', { count: checkedRows.length }) }}</div>
         </div>
         <div class="stat-card success">
           <div class="stat-label">{{ t('restocking.allocated') }}</div>
@@ -102,7 +102,7 @@
 </template>
 
 <script>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { api } from '../api'
 import { useI18n } from '../composables/useI18n'
 import { formatCurrency } from '../utils/currency'
@@ -164,6 +164,11 @@ export default {
       checkedIds.value = [...recommendedIds.value]
     })
 
+    // Clear the success banner once the user changes the budget or selection
+    watch([budget, checkedIds], () => {
+      if (successMessage.value) successMessage.value = ''
+    })
+
     const checkedRows = computed(() => candidates.value.filter(row => checkedIds.value.includes(row.id)))
     const allocated = computed(() => checkedRows.value.reduce((sum, row) => sum + row.lineCost, 0))
     const remaining = computed(() => budget.value - allocated.value)
@@ -210,10 +215,14 @@ export default {
           status: 'Submitted'
         })
 
-        successMessage.value = t('restocking.orderPlaced')
         error.value = null
-        // Reset selection to the current recommendation
-        checkedIds.value = [...recommendedIds.value]
+        // Clear the selection so the identical order can't be re-submitted immediately
+        // (Place Order requires at least one checked row, so it disables).
+        checkedIds.value = []
+        // Let the clear-on-change watcher flush for the reset above, then show the
+        // banner so it isn't immediately cleared by that same watcher.
+        await nextTick()
+        successMessage.value = t('restocking.orderPlaced')
       } catch (err) {
         successMessage.value = ''
         error.value = 'Failed to place order: ' + err.message
