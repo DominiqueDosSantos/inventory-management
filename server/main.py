@@ -1,8 +1,17 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
+from datetime import date
 from pydantic import BaseModel
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
+
+# In-memory, runtime-created tasks (the TasksModal "to-do" list). There is no
+# tasks.json because these are created by the user at runtime, not seed data.
+# Mirrors the `orders` pattern: a module-level list we intentionally mutate.
+# Lost on server restart. The frontend merges these with 4 mock tasks that live
+# in useAuth.js (integer ids 1-4), so we use string ids here to guarantee no id
+# collision between the two sources.
+tasks: List[dict] = []
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -89,6 +98,10 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    # Optional so existing demand data/consumers are unaffected; used by the
+    # Restocking tab to price recommendations (demand SKUs don't match inventory SKUs).
+    unit_cost: Optional[float] = None
+    lead_time_days: Optional[int] = None
 
 class BacklogItem(BaseModel):
     id: str
@@ -100,6 +113,10 @@ class BacklogItem(BaseModel):
     days_delayed: int
     priority: str
     has_purchase_order: Optional[bool] = False
+    # The id of the linked purchase order, if any. The dashboard keys its
+    # Create PO / View PO button off this field, so it must be returned here or
+    # the button won't reflect an existing PO after a page reload.
+    purchase_order_id: Optional[str] = None
 
 class PurchaseOrder(BaseModel):
     id: str
@@ -119,6 +136,29 @@ class CreatePurchaseOrderRequest(BaseModel):
     unit_cost: float
     expected_delivery_date: str
     notes: Optional[str] = None
+
+class CreateOrderRequest(BaseModel):
+    customer: str
+    items: List[dict]
+    total_value: float
+    order_date: str
+    expected_delivery: str
+    status: str = "Submitted"
+    warehouse: Optional[str] = None
+    category: Optional[str] = None
+
+class Task(BaseModel):
+    id: str
+    title: str
+    priority: str
+    # camelCase matches the frontend task shape (useAuth.js mock tasks + TasksModal)
+    dueDate: str
+    status: str
+
+class CreateTaskRequest(BaseModel):
+    title: str
+    priority: str = "medium"
+    dueDate: str
 
 # API endpoints
 @app.get("/")
@@ -161,6 +201,122 @@ def get_order(order_id: str):
         raise HTTPException(status_code=404, detail="Order not found")
     return order
 
+@app.post("/api/orders", response_model=Order)
+def create_order(request: CreateOrderRequest):
+    """Create a new order (e.g. a restock order) and add it to the in-memory list.
+
+    This is a deliberate create: unlike the read/filter helpers (which copy),
+    we intentionally append to the module-level `orders` list so the new order
+    shows up in GET /api/orders. In-memory only - lost on server restart.
+    """
+    # Generate the next numeric id from existing orders (ids are stringified ints).
+    numeric_ids = [int(o["id"]) for o in orders if str(o.get("id", "")).isdigit()]
+    next_id = (max(numeric_ids) + 1) if numeric_ids else 1
+
+    new_order = {
+        "id": str(next_id),
+        # Restock orders use an RST- prefix to distinguish them from customer orders.
+        "order_number": f"RST-2025-{next_id:04d}",
+        "customer": request.customer,
+        "items": request.items,
+        "status": request.status,
+        "order_date": request.order_date,
+        "expected_delivery": request.expected_delivery,
+        "total_value": request.total_value,
+        "actual_delivery": None,
+        "warehouse": request.warehouse,
+        "category": request.category,
+    }
+
+    orders.append(new_order)
+    return new_order
+
+@app.get("/api/tasks", response_model=List[Task])
+def get_tasks():
+    """Get all runtime-created tasks (merged with mock tasks on the frontend)."""
+    return tasks
+
+@app.post("/api/tasks", response_model=Task)
+def create_task(request: CreateTaskRequest):
+    """Create a new task and append it to the in-memory list.
+
+    String ids ("task-N") keep these from colliding with the integer ids of the
+    mock tasks defined in the frontend's useAuth.js, which the UI merges in.
+    """
+    # Derive the next number from existing "task-N" ids so ids stay unique even
+    # after deletes (we never reuse a number by counting the current length).
+    existing_nums = [
+        int(t["id"].split("-", 1)[1])
+        for t in tasks
+        if str(t.get("id", "")).startswith("task-") and t["id"].split("-", 1)[1].isdigit()
+    ]
+    next_num = (max(existing_nums) + 1) if existing_nums else 1
+
+    new_task = {
+        "id": f"task-{next_num}",
+        "title": request.title,
+        "priority": request.priority,
+        "dueDate": request.dueDate,
+        "status": "pending",
+    }
+    tasks.append(new_task)
+    return new_task
+
+@app.patch("/api/tasks/{task_id}", response_model=Task)
+def toggle_task(task_id: str):
+    """Toggle a task's status between pending and completed."""
+    task = next((t for t in tasks if t["id"] == task_id), None)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    task["status"] = "completed" if task["status"] == "pending" else "pending"
+    return task
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str):
+    """Delete a task from the in-memory list."""
+    index = next((i for i, t in enumerate(tasks) if t["id"] == task_id), None)
+    if index is None:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    tasks.pop(index)
+    return {"success": True, "id": task_id}
+
+@app.post("/api/purchase-orders", response_model=PurchaseOrder)
+def create_purchase_order(request: CreatePurchaseOrderRequest):
+    """Create a purchase order for a backlog item and append it in memory.
+
+    Mirrors the `orders` create pattern: we intentionally mutate the module-level
+    `purchase_orders` list so GET /api/backlog's has_purchase_order flag and the
+    per-item lookup below reflect the new PO. In-memory only - lost on restart.
+    """
+    existing_nums = [
+        int(po["id"].split("-", 1)[1])
+        for po in purchase_orders
+        if str(po.get("id", "")).startswith("PO-") and po["id"].split("-", 1)[1].isdigit()
+    ]
+    next_num = (max(existing_nums) + 1) if existing_nums else 1
+
+    new_po = {
+        "id": f"PO-{next_num:04d}",
+        "backlog_item_id": request.backlog_item_id,
+        "supplier_name": request.supplier_name,
+        "quantity": request.quantity,
+        "unit_cost": request.unit_cost,
+        "expected_delivery_date": request.expected_delivery_date,
+        "status": "Pending",
+        "created_date": date.today().isoformat(),
+        "notes": request.notes,
+    }
+    purchase_orders.append(new_po)
+    return new_po
+
+@app.get("/api/purchase-orders/{backlog_item_id}", response_model=PurchaseOrder)
+def get_purchase_order_by_backlog_item(backlog_item_id: str):
+    """Get the purchase order associated with a given backlog item."""
+    po = next((po for po in purchase_orders if po["backlog_item_id"] == backlog_item_id), None)
+    if not po:
+        raise HTTPException(status_code=404, detail=f"No purchase order for backlog item {backlog_item_id}")
+    return po
+
 @app.get("/api/demand", response_model=List[DemandForecast])
 def get_demand_forecasts():
     """Get demand forecasts"""
@@ -169,13 +325,15 @@ def get_demand_forecasts():
 @app.get("/api/backlog", response_model=List[BacklogItem])
 def get_backlog():
     """Get backlog items with purchase order status"""
-    # Add has_purchase_order flag to each backlog item
+    # Attach the linked purchase order (if any) to each backlog item.
     result = []
     for item in backlog_items:
         item_dict = dict(item)
-        # Check if this backlog item has a purchase order
-        has_po = any(po["backlog_item_id"] == item["id"] for po in purchase_orders)
-        item_dict["has_purchase_order"] = has_po
+        # Find this item's purchase order so the dashboard can render the right
+        # action button (Create PO vs View PO) even after a fresh page load.
+        linked_po = next((po for po in purchase_orders if po["backlog_item_id"] == item["id"]), None)
+        item_dict["has_purchase_order"] = linked_po is not None
+        item_dict["purchase_order_id"] = linked_po["id"] if linked_po else None
         result.append(item_dict)
     return result
 
@@ -196,7 +354,8 @@ def get_dashboard_summary(
 
     total_inventory_value = sum(item["quantity_on_hand"] * item["unit_cost"] for item in filtered_inventory)
     low_stock_items = len([item for item in filtered_inventory if item["quantity_on_hand"] <= item["reorder_point"]])
-    pending_orders = len([order for order in filtered_orders if order["status"] in ["Processing", "Backordered"]])
+    # "Submitted" restock orders are awaiting fulfillment, so count them as pending too.
+    pending_orders = len([order for order in filtered_orders if order["status"] in ["Processing", "Backordered", "Submitted"]])
     total_backlog_items = len(backlog_items)
 
     return {
